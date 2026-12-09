@@ -22,7 +22,7 @@ Supabase PostgreSQL (orders, customers, menus, recommendation_events)
 ogi_ml/rfm_segmentation.py                        ogi_ml/recommender.py
  - Agregasi RFM (Asia/Jakarta)                     - Baseline: Menu Populer
  - Clip outlier + log1p + StandardScaler           - Model Utama: Item-Based CF (Cosine)
- - Evaluasi K-Means k=2..5 (Silhouette)            - Pembanding: Implicit ALS (SVD/ALS)
+ - Evaluasi K-Means k=2..5 (Silhouette)            - Pembanding: Implicit ALS
  - Label bisnis pasca-inspeksi cluster             - Filter non-makanan (Alat Makan)
  - Kondisi < min pelanggan: "Belum Cukup Data"     - Evaluasi temporal (Recall@K, Precision@K)
    |                                                       |
@@ -38,30 +38,103 @@ ogi_ml/rfm_segmentation.py                        ogi_ml/recommender.py
 
 ---
 
-## 2. Struktur Modul
+## 2. Study Case & Peta Implementasi Algoritma di Kode
 
-| Berkas | Fungsi Teknis |
-| --- | --- |
-| `ogi_ml/data.py` | Memuat `.env` lokal (dengan fallback otomatis ke `../backend/.env`), klien REST Supabase (`service_role`), filter transaksi valid, serta pembersihan PII (hanya memakai `customer_id` dan `menu_id`). |
-| `ogi_ml/rfm_segmentation.py` | Rekayasa fitur **Recency, Frequency, Monetary** pada zona waktu `Asia/Jakarta`, penanganan outlier (persentil ke-99), `log1p` + `StandardScaler`, pemilihan jumlah cluster K-Means terbaik berbasis **Silhouette Score**, dan pemberian label bisnis pasca-inspeksi karakteristik centroid. |
-| `ogi_ml/recommender.py` | Implementasi **Popularity Baseline**, **Item-Based Collaborative Filtering (Cosine Similarity)** dengan pembobotan frekuensi/kuantitas `log1p`, serta model pembanding **Implicit ALS** (`confidence = 1 + alpha * r_ui`). Mengecualikan kategori `Alat Makan` dan mempertahankan pembelian berulang khas makanan harian. |
-| `ogi_ml/evaluation.py` | Evaluasi temporal bebas kebocoran data masa depan (*time-based train/test split* berdasarkan `cutoff_date`), menghitung `Recall@K`, `Precision@K`, dan `Catalog Coverage`, lalu membandingkan langsung Item-CF & ALS terhadap Popularity Baseline. |
-| `ogi_ml/synthetic.py` | Generator dataset sintetis deterministik untuk reproduksi eksperimen portofolio dan pengujian lokal. Seluruh keluaran sintetis ditandai eksplisit `"is_synthetic": true` dan terpisah dari data produksi. |
-| `ogi_ml/pipeline.py` | Antarmuka CLI (`train`, `evaluate`), *lock* sederhana pencegah job tumpang tindih, publikasi atomik (`is_active`), dan pembersihan retensi run lama. |
-| `tests/test_ml_pipeline.py` | 5 unit test otomatis (akurasi RFM, anti future-leakage, cold-start/pelanggan baru, data terlalu sedikit, dan eksklusi `Alat Makan` + validitas rekomendasi berulang). |
-| `requirements.txt` | Dependensi Python yang dapat direproduksi (`numpy`, `scipy`, `scikit-learn`, `pandas`, `requests`). |
+Bagian ini menjelaskan **masalah bisnis (study case)**, **algoritma tradisional yang dipilih beserta alasannya**, dan **lokasi kode persis (berkas, fungsi/kelas, dan nomor baris)** tempat algoritma tersebut diimplementasikan.
+
+### Study Case 1 — Segmentasi Pelanggan Katering Kantor (*Unsupervised Clustering*)
+
+#### Masalah Bisnis
+Pengelola katering kantor kesulitan membedakan pelanggan yang memesan rutin hampir setiap hari kerja, pelanggan bernilai belanja tinggi, pelanggan baru, dan pelanggan yang mulai jarang memesan. Data transaksi historis tidak memiliki label kelas (*unlabeled*), sehingga klasifikasi supervised tidak tepat digunakan.
+
+#### Algoritma yang Digunakan: **K-Means Clustering pada Fitur RFM**
+- **Rekayasa Fitur RFM** (zona waktu `Asia/Jakarta`, hanya transaksi valid yang memiliki `customer_id`):
+  - **Recency ($R$)**: jumlah hari sejak transaksi valid terakhir hingga tanggal referensi.
+  - **Frequency ($F$)**: jumlah **pesanan unik** dalam periode analisis (bukan jumlah baris item).
+  - **Monetary ($M$)**: total nilai belanja valid (termasuk Cash/Transfer lunas dan Kasbon sah).
+- **Pra-pemrosesan**:
+  1. Pelanggan tanpa transaksi valid dipisahkan sebagai **`Belum Cukup Data`** agar tidak merusak centroid.
+  2. Nilai ekstrem dipangkas (*clip*) pada persentil ke-99 (`np.percentile(..., 99)`).
+  3. Transformasi $\log(1 + x)$ (`np.log1p`) untuk meredam *skewness* pada $R, F, M$.
+  4. Standardisasi skala fitur menggunakan `StandardScaler` agar jarak Euclidean K-Means tidak didominasi oleh `Monetary` (satuan ribuan Rupiah).
+- **Pemilihan Jumlah Cluster & Pelabelan**:
+  - Membandingkan kandidat $k \in \{2, 3, 4, 5\}$ (sesuai ukuran data) menggunakan **Silhouette Score** (`silhouette_score`) dan kestabilan ukuran cluster.
+  - Karena nomor cluster K-Means dapat berpindah setelah retraining, **label bisnis** (*Pelanggan Rutin & Bernilai Tinggi*, *Pelanggan Aktif Berkembang*, *Pelanggan Sesekali / Perlu Diaktifkan Kembali*) ditetapkan **pasca-inspeksi centroid** berdasarkan skor komposit $(F, M, -R)$.
+
+#### Peta Lokasi Kode — Study Case 1 (RFM + K-Means)
+| Tahap Algoritma | Berkas | Fungsi / Simbol | Baris |
+| --- | --- | --- | --- |
+| Filter transaksi valid & tanpa PII | `ogi_ml/data.py` | `load_supabase_dataset`, `jakarta_today`, `parse_iso_date` | **42–55, 142–186** |
+| Perhitungan fitur $R, F, M$ per `customer_id` | `ogi_ml/rfm_segmentation.py` | `compute_rfm_features` | **15–81** |
+| Penanganan kondisi data terlalu sedikit (`insufficient_data`) | `ogi_ml/rfm_segmentation.py` | `train_rfm_kmeans` (guard jumlah pelanggan) | **126–189** |
+| Clipping outlier p99 + `np.log1p` + `StandardScaler` | `ogi_ml/rfm_segmentation.py` | `train_rfm_kmeans` | **191–204** |
+| Training `KMeans(n_clusters=k, n_init=10)` & evaluasi `silhouette_score` | `ogi_ml/rfm_segmentation.py` | `train_rfm_kmeans` | **226–254** |
+| Pemberian nama segmen bisnis pasca-inspeksi centroid | `ogi_ml/rfm_segmentation.py` | `_assign_business_labels` | **84–123** |
+| Penyajian ringkasan & daftar segmen untuk dashboard admin | `../backend/src/ml_store.rs` | Endpoint `GET /api/admin/ml/segments` | *(sisi Rust)* |
 
 ---
 
-## 3. Definisi Dataset & Aturan Bisnis ML
+### Study Case 2 — Rekomendasi Menu Harian Personal (*Implicit-Feedback Recommender*)
 
-### Transaksi Valid
-- **Diikutsertakan**: pesanan selesai di tabel `public.orders` yang memiliki `customer_id` valid, mencakup metode **Cash/Transfer lunas** maupun **Kasbon yang sah** (kasbon karyawan bukan transaksi gagal).
-- **Dikecualikan**: pesanan yang masih di `waiting_payments` (belum dikonfirmasi bayar) atau dibatalkan, serta transaksi historis tanpa `customer_id` (pelanggan anonim tidak digabungkan otomatis hanya dari kesamaan nama).
-- **Satuan Pesanan**: `Frequency` dihitung dari **jumlah pesanan unik** (`order_number` / `id`), bukan jumlah baris item menu.
-- **Zona Waktu**: Seluruh kalkulasi `Recency` dan `cutoff_date` menggunakan `Asia/Jakarta` (WIB).
-- **Non-Makanan**: Kategori `Alat Makan` dikeluarkan dari kandidat rekomendasi menu utama.
-- **Pembelian Berulang**: Menu yang pernah dibeli pelanggan **tetap boleh direkomendasikan kembali**, karena makanan harian bersifat *repeat purchase*.
+#### Masalah Bisnis
+Pelanggan katering harian cenderung memiliki preferensi lauk dan karbohidrat berulang, tetapi pilihan menu berubah mengikuti jadwal hari (`Senin`–`Minggu`). Sistem rekomendasi harus:
+1. Menampilkan menu relevan yang **benar-benar aktif & tersedia pada hari pilihan pelanggan**.
+2. **Mengecualikan item non-makanan** (`Alat Makan`, misalnya sendok/garpu).
+3. Tetap mengizinkan rekomendasi menu yang **pernah dibeli** (karena makanan adalah *repeat purchase*).
+4. Memiliki **fallback jujur** ke menu populer bagi pelanggan baru (*cold-start*) atau saat data belum cukup.
+
+#### Algoritma yang Digunakan (3 Model Dibandingkan Secara Adil)
+1. **Baseline — Popularity Baseline (`PopularityBaseline`)**:
+   - Menghitung skor popularitas menu dari total kuantitas dan frekuensi pesanan historis seluruh pelanggan. Digunakan sebagai tolok ukur (*benchmark*) wajib sekaligus *fallback* *cold-start*.
+2. **Model Utama — Item-Based Collaborative Filtering (`ItemBasedCFRecommender`)**:
+   - Membangun matriks interaksi pelanggan–menu $R \in \mathbb{R}^{|U| \times |I|}$ dengan pembobotan sinyal pembelian implisit $r_{ui} = \log(1 + \text{total\_qty}_{ui})$ agar satu pesanan berjumlah besar tidak mendominasi pola selera.
+   - Menghitung kemiripan antar-menu berbasis pola pembelian bersama menggunakan **Cosine Similarity**:
+     $$\text{sim}(i, j) = \frac{\mathbf{r}_{\cdot i} \cdot \mathbf{r}_{\cdot j}}{\|\mathbf{r}_{\cdot i}\|_2 \|\mathbf{r}_{\cdot j}\|_2}$$
+   - Skor kandidat menu $j$ untuk pelanggan $u$: $\hat{s}_{uj} = \sum_{i} r_{ui} \cdot \text{sim}(i, j) + \beta \cdot r_{uj}$ dengan `repeat_boost` ($\beta = 0.35$) karena pembelian ulang makanan merupakan sinyal preferensi yang sah.
+3. **Model Pembanding — Implicit Alternating Least Squares (`ImplicitALSRecommender`)**:
+   - Memodelkan interaksi pembelian sebagai *implicit feedback* dengan tingkat kepercayaan (*confidence*) $c_{ui} = 1 + \alpha \cdot r_{ui}$ dan preferensi biner $p_{ui} = \mathbb{I}(r_{ui} > 0)$.
+   - Mengoptimalkan faktor laten pelanggan $X$ dan item $Y$ secara bergantian (*Alternating Least Squares*) dengan regularisasi L2 ($\lambda$) untuk menangani matriks interaksi yang *sparse* saat data mulai membesar.
+
+#### Peta Lokasi Kode — Study Case 2 (Rekomendasi & Evaluasi Temporal)
+| Tahap Algoritma | Berkas | Kelas / Fungsi | Baris |
+| --- | --- | --- | --- |
+| Eksklusi item non-makanan (`Alat Makan`) | `ogi_ml/data.py` | `is_food_menu` | **56–60** |
+| Pembentukan matriks interaksi `log1p(total_qty)` | `ogi_ml/recommender.py` | `build_interaction_matrix` | **13–53** |
+| **Model 1**: Popularity Baseline | `ogi_ml/recommender.py` | `PopularityBaseline` (`fit`, `recommend`) | **56–88** |
+| **Model 2**: Item-Based CF (`cosine_similarity` + `repeat_boost`) | `ogi_ml/recommender.py` | `ItemBasedCFRecommender` (`fit`, `recommend`) | **91–165** |
+| **Model 3**: Implicit ALS (`c_ui = 1 + alpha * r_ui`, L2 ALS) | `ogi_ml/recommender.py` | `ImplicitALSRecommender` (`fit`, `recommend`) | **168–269** |
+| Agregasi minat menu per segmen RFM untuk admin | `ogi_ml/recommender.py` | `compute_segment_menu_affinity` | **272–315** |
+| Pembagian train/test temporal (anti *future leakage*) | `ogi_ml/evaluation.py` | `split_orders_by_cutoff`, `_ground_truth_by_customer` | **17–51** |
+| Kalkulasi `Recall@K`, `Precision@K`, & `Catalog Coverage` | `ogi_ml/evaluation.py` | `_evaluate_recommender`, `evaluate_temporal_models` | **54–156** |
+| Orkestrasi training, lock, publikasi atomik & retensi | `ogi_ml/pipeline.py` | `run_offline_pipeline`, `publish_to_supabase`, `main` | **23–209** |
+| Filter ketersediaan harian live & fallback populer | `../backend/src/ml_store.rs` | `filter_and_hydrate_ml_recommendations`, `build_popular_fallback_recommendations` | **111–310** |
+
+#### Contoh Hasil Evaluasi Reproduksibel (Dataset Sintetis — `is_synthetic: true`)
+Hasil berikut dijalankan melalui `python -m ogi_ml.pipeline evaluate --source synthetic --k 5` untuk membuktikan cara kerja algoritma secara reproduksibel (**bukan** klaim performa pada pelanggan nyata):
+
+| Komponen / Model | Metrik (Data Sintetis, `K=5`) | Catatan |
+| --- | --- | --- |
+| RFM K-Means | `k = 3`, Silhouette = `0.57` | Membentuk 3 segmen jelas sesuai profil sintetis. |
+| Popularity Baseline | `Recall@5 = 0.4318` | Tolok ukur menu paling populer secara global. |
+| Item-Based CF (Cosine) | `Recall@5 = 1.0000` | Mengungguli baseline pada pola pembelian berulang sintetis. |
+| Implicit ALS | `Recall@5 = 1.0000` | Kompetitif sebagai model pembanding saat interaksi memadai. |
+
+*(Pada data Supabase awal yang belum memiliki cukup transaksi ber-`customer_id`, pipeline melaporkan `status: "insufficient_data"` secara jujur dan sistem otomatis menggunakan fallback menu populer live.)*
+
+---
+
+## 3. Struktur Modul Lengkap
+
+| Berkas | Fungsi Teknis |
+| --- | --- |
+| `ogi_ml/data.py` | Memuat `.env` lokal (fallback otomatis ke `../backend/.env`), klien REST Supabase (`service_role`), filter transaksi valid, serta pembersihan PII. |
+| `ogi_ml/rfm_segmentation.py` | Rekayasa fitur RFM (`Asia/Jakarta`), clipping outlier p99, `log1p`, `StandardScaler`, pemilihan cluster K-Means via Silhouette Score, dan label bisnis pasca-inspeksi. |
+| `ogi_ml/recommender.py` | Implementasi `PopularityBaseline`, `ItemBasedCFRecommender` (Cosine Similarity), `ImplicitALSRecommender`, dan `compute_segment_menu_affinity`. |
+| `ogi_ml/evaluation.py` | Split temporal bebas kebocoran data masa depan, `Recall@K`, `Precision@K`, dan `Catalog Coverage`. |
+| `ogi_ml/synthetic.py` | Generator dataset sintetis deterministik bertanda eksplisit `"is_synthetic": true` untuk reproduksi eksperimen dan pengujian lokal. |
+| `ogi_ml/pipeline.py` | CLI (`train`, `evaluate`), pencegah job tumpang tindih, publikasi atomik (`ml_model_runs.is_active`), dan retensi run lama. |
+| `tests/test_ml_pipeline.py` | 5 unit test otomatis (akurasi RFM, anti future-leakage, pelanggan baru, data terlalu sedikit, eksklusi `Alat Makan`, dan validitas rekomendasi berulang). |
+| `requirements.txt` | Dependensi Python (`numpy`, `scipy`, `scikit-learn`, `pandas`, `requests`). |
 
 ---
 
@@ -74,7 +147,7 @@ cd ml
 python -m pip install -r requirements.txt
 ```
 
-Salin `.env.example` menjadi `.env` (jika `../backend/.env` sudah berisi `SUPABASE_URL` dan `SUPABASE_KEY`, `ogi_ml/data.py` otomatis menggunakannya sebagai fallback):
+Salin `.env.example` menjadi `.env` (jika `../backend/.env` sudah berisi `SUPABASE_URL` dan `SUPABASE_KEY`, `ogi_ml/data.py` otomatis memakainya sebagai fallback):
 
 ```dotenv
 SUPABASE_URL=https://your-project-ref.supabase.co
@@ -87,38 +160,35 @@ ML_RETENTION_RUNS=10
 | Variabel | Default | Fungsi |
 | --- | --- | --- |
 | `SUPABASE_URL` | — | URL project Supabase (wajib untuk `--source supabase`). |
-| `SUPABASE_KEY` | — | Kunci `service_role` Supabase (wajib untuk baca `orders` & tulis tabel `ml_*`). |
-| `ML_ANALYSIS_WINDOW_DAYS` | `90` | Periode jendela analisis RFM dalam hari. |
+| `SUPABASE_KEY` | — | Kunci `service_role` Supabase (server-only). |
+| `ML_ANALYSIS_WINDOW_DAYS` | `90` | Jendela periode analisis RFM dalam hari. |
 | `ML_TOP_K` | `6` | Jumlah kandidat rekomendasi yang disimpan per pelanggan. |
-| `ML_RETENTION_RUNS` | `10` | Jumlah versi run lama yang dipertahankan sebelum dibersihkan. |
+| `ML_RETENTION_RUNS` | `10` | Jumlah run historis yang dipertahankan sebelum dibersihkan. |
 
-> Pastikan migrasi `../backend/migrations/011_ml_pipeline_tables.sql` sudah dijalankan di Supabase sebelum memakai opsi `--publish`.
+> Pastikan migrasi `../backend/migrations/011_ml_pipeline_tables.sql` sudah dijalankan di Supabase sebelum menggunakan `--publish`.
 
 ---
 
-## 5. Perintah Operasional CLI
-
-Jalankan seluruh perintah dari dalam folder `ml/`:
+## 5. Perintah Operasional CLI & Penjadwalan
 
 ```powershell
-# 1. Evaluasi eksperimen pada data sintetis (tanpa menyentuh Supabase, ditandai is_synthetic: true)
+# 1. Reproduksi eksperimen pada dataset sintetis (is_synthetic: true, tidak menulis ke Supabase)
 python -m ogi_ml.pipeline evaluate --source synthetic --k 5
 
-# 2. Evaluasi temporal pada data nyata Supabase (hanya baca & cetak metrik JSON)
+# 2. Evaluasi temporal pada data nyata Supabase
 python -m ogi_ml.pipeline evaluate --source supabase --k 5
 
-# 3. Training + publikasi atomik ke Supabase (Item-Based CF + K-Means RFM)
+# 3. Training & publikasi atomik (Item-Based CF + K-Means RFM)
 python -m ogi_ml.pipeline train --source supabase --model item_cf --publish
 
-# 4. Training pembanding menggunakan Implicit ALS
+# 4. Training model pembanding (Implicit ALS + K-Means RFM)
 python -m ogi_ml.pipeline train --source supabase --model als --publish
 
-# 5. Menjalankan seluruh unit tests ML
+# 5. Menjalankan seluruh 5 unit test ML
 python -m unittest discover -s tests -v
 ```
 
-### Penjadwalan Berkala (Opsional di VPS / Windows)
-Pipeline cukup dijalankan 1× sehari (misalnya pukul `02:00 WIB`) lewat `cron` Linux atau *Windows Task Scheduler*:
+Contoh penjadwalan harian di VPS (`crontab -e`, pukul `02:00 WIB`):
 
 ```cron
 0 2 * * * cd /opt/ogi/ml && /opt/ogi/ml/.venv/bin/python -m ogi_ml.pipeline train --source supabase --model item_cf --publish >> /var/log/ogi-ml.log 2>&1
@@ -126,9 +196,9 @@ Pipeline cukup dijalankan 1× sehari (misalnya pukul `02:00 WIB`) lewat `cron` L
 
 ---
 
-## 6. Interpretasi Status & Batasan Model
+## 6. Batasan Model & Prinsip Evaluasi Jujur
 
-- **Kondisi `insufficient_data` (Belum Cukup Data)**: Bila jumlah pelanggan bertransaksi valid masih terlalu sedikit untuk membentuk minimal 2 cluster yang bermakna, pipeline **tidak memaksakan K-Means** — melainkan memublikasikan status `insufficient_data` agar dashboard admin menampilkan pesan jujur (*"Belum Cukup Data"*) dan pelanggan tetap mendapat fallback **Menu Populer Tersedia**.
-- **Cluster ID tidak bersifat tetap lintas retraining**: Nomor cluster (`0, 1, 2, ...`) dapat berpindah setelah retraining, sehingga label bisnis (*Pelanggan Rutin*, *Bernilai Tinggi*, *Perlu Diaktifkan Kembali*) selalu ditetapkan ulang berdasarkan inspeksi statistik centroid (`avg_recency`, `avg_frequency`, `avg_monetary`).
-- **Keterbatasan Evaluasi Offline**: Metrik offline (`Recall@K`, `Precision@K`) mengukur kecocokan pada data historis tanpa histori lengkap stok/ketersediaan harian masa lampau, dan tidak otomatis membuktikan kenaikan omzet nyata. Dampak bisnis nyata diukur melalui funnel interaksi produksi (`impression → click → add_to_cart → purchase`) di tab **Analitik ML** portal admin.
-- **Privasi & Etika**: Model tidak menyimpan email/nama lengkap di dataset fitur dan tidak membuat klaim preferensi alergi, halal, atau kesehatan dari pola pembelian semata.
+- **Kondisi `insufficient_data`**: Pipeline tidak memaksakan pembentukan cluster ketika jumlah pelanggan aktif belum mencukupi; status `insufficient_data` dipublikasikan agar dashboard admin tampil jujur dan pelanggan tetap mendapat fallback menu populer.
+- **Label cluster tidak terikat nomor ID**: Setiap retraining mengevaluasi ulang centroid sehingga nama bisnis tetap akurat meskipun indeks cluster berubah.
+- **Keterbatasan Evaluasi Offline**: Metrik `Recall@K` dan `Precision@K` dihitung tanpa histori lengkap perubahan stok/jadwal masa lalu, dan hasil offline yang bagus tidak otomatis berarti kenaikan penjualan nyata. Dampak bisnis nyata dipantau melalui funnel event (`impression → click → add_to_cart → purchase`) di portal admin `/ogi`.
+- **Privasi & Etika**: Dataset fitur tidak menyimpan nama lengkap/email (hanya `customer_id`), dan rekomendasi tidak pernah membuat klaim preferensi alergi, halal, atau kesehatan hanya dari riwayat pembelian.
