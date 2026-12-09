@@ -16,3 +16,6 @@ venv/
 *.log
 .DS_Store
 Thumbs.db
+
+# Local training snapshots contain customer IDs; never commit artifacts
+/train/artifacts/

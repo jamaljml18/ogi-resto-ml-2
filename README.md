@@ -133,7 +133,7 @@ Hasil berikut dijalankan melalui `python -m ogi_ml.pipeline evaluate --source sy
 | `ogi_ml/evaluation.py` | Split temporal bebas kebocoran data masa depan, `Recall@K`, `Precision@K`, dan `Catalog Coverage`. |
 | `ogi_ml/synthetic.py` | Generator dataset sintetis deterministik bertanda eksplisit `"is_synthetic": true` untuk reproduksi eksperimen dan pengujian lokal. |
 | `ogi_ml/pipeline.py` | CLI (`train`, `evaluate`), publikasi atomik per model, dan penolakan publikasi bersamaan melalui indeks database. Retensi otomatis belum tersedia. |
-| `tests/test_ml_pipeline.py` | 11 unit test otomatis (akurasi RFM, anti future-leakage, pelanggan baru, data terlalu sedikit, eksklusi `Alat Makan`, dan validitas rekomendasi berulang). |
+| `tests/test_ml_pipeline.py` | 21 unit test otomatis (akurasi RFM, anti future-leakage, pelanggan baru, data terlalu sedikit, eksklusi `Alat Makan`, dan validitas rekomendasi berulang). |
 | `requirements.txt` | Dependensi Python (`numpy`, `scipy`, `scikit-learn`, `pandas`, `requests`). |
 
 ---
@@ -184,7 +184,7 @@ python -m ogi_ml.pipeline train --source supabase --model item_cf --publish
 # 4. Training model pembanding (Implicit ALS + K-Means RFM)
 python -m ogi_ml.pipeline train --source supabase --model implicit_als --publish
 
-# 5. Menjalankan seluruh 11 unit test ML
+# 5. Menjalankan seluruh 21 unit test ML
 python -m unittest discover -s tests -v
 ```
 
@@ -212,3 +212,19 @@ Perbaikan operasional:
 - Indeks unik `status=running` menolak publikasi bersamaan per model, tetapi tidak mengunci seluruh proses training. Di VPS gunakan `flock -n /tmp/ogi-ml.lock` sebelum perintah Python.
 - Jika job mati dan run tertinggal `running`, pastikan prosesnya sudah berhenti. Tinjau run_id di dashboard database, lalu tandai hanya run itu `failed`, `is_active=false` melalui akun operator sebelum menjalankan ulang. Jangan mengubah run aktif yang valid.
 - Migrasi 013 diperlukan untuk analytics pembelian terverifikasi. Event purchase lama tetap disimpan, tetapi tidak dihitung pada funnel baru.
+
+
+## Training di PC dengan skrip folder train
+
+Panduan lengkap: [train/README.md](train/README.md).
+
+```powershell
+# Dari folder ml, sekali untuk menyiapkan dependency
+.\train\setup.ps1
+# Seluruh unit test, pemuatan data, evaluasi, training, dan simpan hasil lokal
+.\train\train.ps1
+# Setelah meninjau report.json, publikasikan snapshot run yang dipilih
+.\train\publish.ps1 -Artifact '.\train\artifacts\RUN_YANG_DIPILIH\artifact.json'
+```
+
+Training tidak mempublikasikan otomatis. Snapshot JSON beserta report/checksum disimpan di train/artifacts/ (diabaikan Git). Publish menggunakan hasil yang sama tanpa training ulang, menolak data sintetis dan project Supabase yang berbeda, serta menyimpan published.json setelah berhasil. Backend VPS langsung membaca hasil aktif; tidak perlu upload model atau restart. CLI lama `python -m ogi_ml.pipeline ...` tetap tersedia, tetapi alur terpisah ini memakai `train/run_pipeline.py`.
