@@ -218,8 +218,14 @@ def train_rfm_kmeans(
                 "silhouette_score": None,
                 "note": "Variasi fitur RFM terlalu kecil untuk membentuk lebih dari 1 cluster.",
             },
-            "summaries": [],
-            "customer_segments": insufficient_rows,
+            "summaries": [{
+                "cluster_id": None, "segment_label": "Belum Cukup Data",
+                "customer_count": len(active_rows) + len(insufficient_rows),
+                "avg_recency": None, "avg_frequency": 0.0, "avg_monetary": 0.0,
+                "description": "Variasi fitur RFM belum cukup untuk membentuk cluster.",
+            }],
+            "customer_segments": [dict(r, status="insufficient_data", cluster_id=None,
+                                       segment_label="Belum Cukup Data") for r in active_rows] + insufficient_rows,
         }
 
     candidates: list[dict[str, Any]] = []

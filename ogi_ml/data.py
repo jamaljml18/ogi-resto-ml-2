@@ -85,15 +85,25 @@ class SupabaseRestClient:
         return cls(url, key)
 
     def get(self, table: str, params: dict[str, str] | None = None) -> list[dict[str, Any]]:
-        res = requests.get(
-            f"{self.rest_base}/{table}",
-            headers=self.headers,
-            params=params or {},
-            timeout=self.timeout,
-        )
-        res.raise_for_status()
-        data = res.json()
-        return data if isinstance(data, list) else []
+        query = dict(params or {})
+        if not query.get("order"):
+            raise ValueError("Pagination requires a stable order")
+        query.pop("limit", None)
+        rows = []
+        offset = 0
+        while True:
+            res = requests.get(
+                f"{self.rest_base}/{table}", headers=self.headers,
+                params={**query, "limit": "500", "offset": str(offset)}, timeout=self.timeout,
+            )
+            res.raise_for_status()
+            page = res.json()
+            if not isinstance(page, list):
+                raise ValueError("Invalid dataset page")
+            if not page:
+                return rows
+            rows.extend(page)
+            offset += len(page)
 
     def post(
         self,
@@ -141,19 +151,25 @@ class SupabaseRestClient:
 
 def load_supabase_dataset(client: SupabaseRestClient) -> dict[str, Any]:
     """Memuat data operasional tanpa PII (hanya customer_id, menu_id, items, total, tanggal)."""
-    menus = client.get("menus", {"select": "id,name,price,category,is_active"})
-    customers = client.get("customers", {"select": "id,profile_completed"})
+    snapshot = datetime.now(timezone.utc).isoformat()
+    menus = client.get("menus", {"select": "id,name,price,category,is_active", "order": "id.asc", "created_at": f"lte.{snapshot}"})
+    customers = client.get("customers", {"select": "id,profile_completed", "order": "id.asc", "created_at": f"lte.{snapshot}"})
     # Hanya ambil tabel orders (Cash yang sudah lunas + Kasbon sah); waiting_payments tidak dihitung!
     orders = client.get(
         "orders",
         {
             "select": "order_number,customer_id,items,total_price,order_date,payment_method,created_at",
             "customer_id": "not.is.null",
-            "order": "order_date.asc",
-            "limit": "10000",
+            "order": "created_at.asc,order_number.asc",
+            "created_at": f"lte.{snapshot}",
         },
     )
+    numbers = [o["order_number"] for o in orders]
+    if len(set(numbers)) != len(numbers):
+        raise ValueError("Duplicate orders in dataset; publication aborted")
     return {
+        "snapshot_at": snapshot,
+        "row_counts": {"orders": len(orders), "customers": len(customers), "menus": len(menus)},
         "is_synthetic": False,
         "reference_date": jakarta_today().isoformat(),
         "menus": menus,

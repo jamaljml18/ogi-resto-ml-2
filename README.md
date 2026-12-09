@@ -29,7 +29,7 @@ ogi_ml/rfm_segmentation.py                        ogi_ml/recommender.py
    +----+--------------------------------------------------+
         |
    ogi_ml/pipeline.py (publikasi atomik ke ml_model_runs, ml_customer_segments,
-                       ml_customer_recommendations + retensi run lama)
+                       ml_menu_recommendations; tanpa retensi otomatis)
         |
    Backend Rust (GET /api/recommendations, /api/admin/ml/*)
      - Cek menu aktif & jadwal hari pilihan user secara live
@@ -106,7 +106,7 @@ Pelanggan katering harian cenderung memiliki preferensi lauk dan karbohidrat ber
 | Agregasi minat menu per segmen RFM untuk admin | `ogi_ml/recommender.py` | `compute_segment_menu_affinity` | **272–315** |
 | Pembagian train/test temporal (anti *future leakage*) | `ogi_ml/evaluation.py` | `split_orders_by_cutoff`, `_ground_truth_by_customer` | **17–51** |
 | Kalkulasi `Recall@K`, `Precision@K`, & `Catalog Coverage` | `ogi_ml/evaluation.py` | `_evaluate_recommender`, `evaluate_temporal_models` | **54–156** |
-| Orkestrasi training, lock, publikasi atomik & retensi | `ogi_ml/pipeline.py` | `run_offline_pipeline`, `publish_to_supabase`, `main` | **23–209** |
+| Orkestrasi training & publikasi atomik per model | `ogi_ml/pipeline.py` | `run_offline_pipeline`, `publish_to_supabase`, `main` | **23–209** |
 | Filter ketersediaan harian live & fallback populer | `../backend/src/ml_store.rs` | `filter_and_hydrate_ml_recommendations`, `build_popular_fallback_recommendations` | **111–310** |
 
 #### Contoh Hasil Evaluasi Reproduksibel (Dataset Sintetis — `is_synthetic: true`)
@@ -132,8 +132,8 @@ Hasil berikut dijalankan melalui `python -m ogi_ml.pipeline evaluate --source sy
 | `ogi_ml/recommender.py` | Implementasi `PopularityBaseline`, `ItemBasedCFRecommender` (Cosine Similarity), `ImplicitALSRecommender`, dan `compute_segment_menu_affinity`. |
 | `ogi_ml/evaluation.py` | Split temporal bebas kebocoran data masa depan, `Recall@K`, `Precision@K`, dan `Catalog Coverage`. |
 | `ogi_ml/synthetic.py` | Generator dataset sintetis deterministik bertanda eksplisit `"is_synthetic": true` untuk reproduksi eksperimen dan pengujian lokal. |
-| `ogi_ml/pipeline.py` | CLI (`train`, `evaluate`), pencegah job tumpang tindih, publikasi atomik (`ml_model_runs.is_active`), dan retensi run lama. |
-| `tests/test_ml_pipeline.py` | 5 unit test otomatis (akurasi RFM, anti future-leakage, pelanggan baru, data terlalu sedikit, eksklusi `Alat Makan`, dan validitas rekomendasi berulang). |
+| `ogi_ml/pipeline.py` | CLI (`train`, `evaluate`), publikasi atomik per model, dan penolakan publikasi bersamaan melalui indeks database. Retensi otomatis belum tersedia. |
+| `tests/test_ml_pipeline.py` | 11 unit test otomatis (akurasi RFM, anti future-leakage, pelanggan baru, data terlalu sedikit, eksklusi `Alat Makan`, dan validitas rekomendasi berulang). |
 | `requirements.txt` | Dependensi Python (`numpy`, `scipy`, `scikit-learn`, `pandas`, `requests`). |
 
 ---
@@ -152,18 +152,18 @@ Salin `.env.example` menjadi `.env` (jika `../backend/.env` sudah berisi `SUPABA
 ```dotenv
 SUPABASE_URL=https://your-project-ref.supabase.co
 SUPABASE_KEY=your_supabase_service_role_key
-ML_ANALYSIS_WINDOW_DAYS=90
+ML_ANALYSIS_DAYS=90
 ML_TOP_K=6
-ML_RETENTION_RUNS=10
+
 ```
 
 | Variabel | Default | Fungsi |
 | --- | --- | --- |
 | `SUPABASE_URL` | — | URL project Supabase (wajib untuk `--source supabase`). |
 | `SUPABASE_KEY` | — | Kunci `service_role` Supabase (server-only). |
-| `ML_ANALYSIS_WINDOW_DAYS` | `90` | Jendela periode analisis RFM dalam hari. |
+| `ML_ANALYSIS_DAYS` | `90` | Jendela periode analisis RFM dalam hari. |
 | `ML_TOP_K` | `6` | Jumlah kandidat rekomendasi yang disimpan per pelanggan. |
-| `ML_RETENTION_RUNS` | `10` | Jumlah run historis yang dipertahankan sebelum dibersihkan. |
+
 
 > Pastikan migrasi `../backend/migrations/011_ml_pipeline_tables.sql` sudah dijalankan di Supabase sebelum menggunakan `--publish`.
 
@@ -182,16 +182,16 @@ python -m ogi_ml.pipeline evaluate --source supabase --k 5
 python -m ogi_ml.pipeline train --source supabase --model item_cf --publish
 
 # 4. Training model pembanding (Implicit ALS + K-Means RFM)
-python -m ogi_ml.pipeline train --source supabase --model als --publish
+python -m ogi_ml.pipeline train --source supabase --model implicit_als --publish
 
-# 5. Menjalankan seluruh 5 unit test ML
+# 5. Menjalankan seluruh 11 unit test ML
 python -m unittest discover -s tests -v
 ```
 
 Contoh penjadwalan harian di VPS (`crontab -e`, pukul `02:00 WIB`):
 
 ```cron
-0 2 * * * cd /opt/ogi/ml && /opt/ogi/ml/.venv/bin/python -m ogi_ml.pipeline train --source supabase --model item_cf --publish >> /var/log/ogi-ml.log 2>&1
+0 2 * * * cd /opt/ogi/ml && flock -n /tmp/ogi-ml.lock /opt/ogi/ml/.venv/bin/python -m ogi_ml.pipeline train --source supabase --model item_cf --publish >> /var/log/ogi-ml.log 2>&1
 ```
 
 ---
@@ -202,3 +202,13 @@ Contoh penjadwalan harian di VPS (`crontab -e`, pukul `02:00 WIB`):
 - **Label cluster tidak terikat nomor ID**: Setiap retraining mengevaluasi ulang centroid sehingga nama bisnis tetap akurat meskipun indeks cluster berubah.
 - **Keterbatasan Evaluasi Offline**: Metrik `Recall@K` dan `Precision@K` dihitung tanpa histori lengkap perubahan stok/jadwal masa lalu, dan hasil offline yang bagus tidak otomatis berarti kenaikan penjualan nyata. Dampak bisnis nyata dipantau melalui funnel event (`impression → click → add_to_cart → purchase`) di portal admin `/ogi`.
 - **Privasi & Etika**: Dataset fitur tidak menyimpan nama lengkap/email (hanya `customer_id`), dan rekomendasi tidak pernah membuat klaim preferensi alergi, halal, atau kesehatan hanya dari riwayat pembelian.
+
+
+Perbaikan operasional:
+- `--k` (default 5) mengatur evaluasi; `--top-k` / `ML_TOP_K` (default 6) mengatur kandidat yang disimpan.
+- `--days` / `ML_ANALYSIS_DAYS` (default 90); `.env` dimuat sebelum default dibaca, argumen CLI paling diutamakan.
+- Dataset dipaginasi dengan urutan stabil dan cutoff `created_at`; kegagalan halaman menghentikan publikasi. Ini bukan snapshot transaksi database penuh: jalankan pada waktu tenang agar perubahan histori tidak terjadi selama ekstraksi.
+- Retensi otomatis belum diimplementasikan. `ML_RETENTION_RUNS` tidak digunakan. Jangan menghapus run aktif.
+- Indeks unik `status=running` menolak publikasi bersamaan per model, tetapi tidak mengunci seluruh proses training. Di VPS gunakan `flock -n /tmp/ogi-ml.lock` sebelum perintah Python.
+- Jika job mati dan run tertinggal `running`, pastikan prosesnya sudah berhenti. Tinjau run_id di dashboard database, lalu tandai hanya run itu `failed`, `is_active=false` melalui akun operator sebelum menjalankan ulang. Jangan mengubah run aktif yang valid.
+- Migrasi 013 diperlukan untuk analytics pembelian terverifikasi. Event purchase lama tetap disimpan, tetapi tidak dihitung pada funnel baru.

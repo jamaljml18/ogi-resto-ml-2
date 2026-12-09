@@ -9,7 +9,7 @@ import os
 import sys
 from typing import Any
 
-from .data import SupabaseRestClient, jakarta_today, load_supabase_dataset, parse_iso_date
+from .data import SupabaseRestClient, load_default_env_files, jakarta_today, load_supabase_dataset, parse_iso_date
 from .evaluation import evaluate_temporal_models
 from .recommender import (
     ImplicitALSRecommender,
@@ -78,6 +78,8 @@ def publish_to_supabase(
     rec_model_type: str = "item_cf",
 ) -> dict[str, str]:
     """Menerbitkan hasil RFM dan rekomendasi secara atomik via RPC publish_ml_model_run."""
+    if result.get("is_synthetic"):
+        raise ValueError("Synthetic results must not be published")
     rfm = result["rfm"]
     rfm_run = client.post(
         "ml_model_runs",
@@ -160,14 +162,21 @@ def publish_to_supabase(
 
 
 def main(argv: list[str] | None = None) -> int:
+    load_default_env_files()
     parser = argparse.ArgumentParser(description="Ogi Resto ML Batch Pipeline")
     parser.add_argument("command", choices=["evaluate", "train"], help="Aksi pipeline")
     parser.add_argument("--source", choices=["synthetic", "supabase"], default="synthetic")
     parser.add_argument("--model", choices=["item_cf", "implicit_als"], default="item_cf")
     parser.add_argument("--days", type=int, default=int(os.environ.get("ML_ANALYSIS_DAYS", "90")))
+    parser.add_argument("--k", type=int, default=5, help="K evaluasi offline")
     parser.add_argument("--top-k", type=int, default=int(os.environ.get("ML_TOP_K", "6")))
     parser.add_argument("--publish", action="store_true", help="Terbitkan hasil ke Supabase (khusus --source supabase)")
     args = parser.parse_args(argv)
+
+    if args.days < 1 or args.top_k < 1 or args.k < 1:
+        parser.error("--days, --top-k, dan --k harus positif")
+    if args.publish and (args.command != "train" or args.source != "supabase"):
+        parser.error("--publish hanya untuk train --source supabase")
 
     client: SupabaseRestClient | None = None
     if args.source == "supabase":
@@ -181,11 +190,13 @@ def main(argv: list[str] | None = None) -> int:
         analysis_days=args.days,
         top_k=args.top_k,
         model_choice=args.model,
+        eval_k=args.k,
     )
 
     summary = {
         "command": args.command,
         "source": args.source,
+        "dataset": {"snapshot_at": dataset.get("snapshot_at"), "row_counts": dataset.get("row_counts")},
         "is_synthetic": result["is_synthetic"],
         "rfm_status": result["rfm"]["status"],
         "rfm_selected_k": result["rfm"]["selected_k"],
