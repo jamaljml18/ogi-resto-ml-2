@@ -4,18 +4,18 @@ Folder ini mengoperasikan algoritma yang sudah ada pada `../ogi_ml`. Urutannya: 
 
 ## Isi folder ml
 
-| Lokasi | Fungsi |
-| --- | --- |
-| `ogi_ml/data.py` | Konfigurasi dan pengambilan transaksi Supabase dengan pagination. |
-| `ogi_ml/rfm_segmentation.py` | Fitur RFM dan K-Means. |
-| `ogi_ml/recommender.py` | Popularity baseline, Item-CF, Implicit ALS, dan minat menu per segmen. |
-| `ogi_ml/evaluation.py` | Evaluasi rekomendasi berdasarkan pemisahan waktu. |
-| `ogi_ml/pipeline.py` | Pipeline inti dan publikasi ke database. CLI lama tetap tersedia. |
-| `ogi_ml/synthetic.py` | Dataset sintetis untuk latihan tanpa data pelanggan nyata. |
-| `tests/` | Unit test dan regression test. |
-| `requirements.txt` | Versi dependency Python. |
-| `.env.example` | Contoh konfigurasi; `.env` pribadi tidak masuk Git. |
-| `train/` | Skrip pengoperasian dari PC dan panduan ini. |
+| Lokasi                       | Fungsi                                                                 |
+| ---------------------------- | ---------------------------------------------------------------------- |
+| `ogi_ml/data.py`             | Konfigurasi dan pengambilan transaksi Supabase dengan pagination.      |
+| `ogi_ml/rfm_segmentation.py` | Fitur RFM dan K-Means.                                                 |
+| `ogi_ml/recommender.py`      | Popularity baseline, Item-CF, Implicit ALS, dan minat menu per segmen. |
+| `ogi_ml/evaluation.py`       | Evaluasi rekomendasi berdasarkan pemisahan waktu.                      |
+| `ogi_ml/pipeline.py`         | Pipeline inti dan publikasi ke database. CLI lama tetap tersedia.      |
+| `ogi_ml/synthetic.py`        | Dataset sintetis untuk latihan tanpa data pelanggan nyata.             |
+| `tests/`                     | Unit test dan regression test.                                         |
+| `requirements.txt`           | Versi dependency Python.                                               |
+| `.env.example`               | Contoh konfigurasi; `.env` pribadi tidak masuk Git.                    |
+| `train/`                     | Skrip pengoperasian dari PC dan panduan ini.                           |
 
 ## 1. Setup sekali di Windows PowerShell
 
@@ -100,6 +100,7 @@ train/artifacts/20261210T020000000000Z-ab12cd34/
 Folder ini diabaikan Git karena hasil personal berisi customer_id. Jangan membagikan artifact pelanggan ke portofolio publik. Artifact berupa JSON hasil komputasi, bukan pickle atau bobot estimator: cukup untuk menerbitkan hasil ke aplikasi, tetapi tidak digunakan untuk inferensi pelanggan baru di PC. Pelanggan baru tetap memperoleh fallback hingga training berikutnya.
 
 Periksa pada `report.json`:
+
 - `is_synthetic`: harus false untuk publikasi nyata.
 - `row_counts`: jumlah pesanan, pelanggan, dan menu yang terbaca.
 - `rfm_status`, `rfm_metrics`, dan `rfm_summaries`: kecukupan dan karakteristik kelompok.
@@ -174,3 +175,10 @@ Run baru menyertakan `evaluation.models.<model>.ndcg_at_K` pada `report.json` da
 Artifacts lama tanpa NDCG tetap dapat dibaca dan dipublikasikan sesuai aturan yang sudah ada; file historis tidak ditulis ulang. Untuk mendapat metrik baru, buat run baru. Publikasi meneruskan JSON evaluasi ke kolom `metrics` yang sudah ada, sehingga penambahan ini tidak memerlukan migrasi database atau deployment backend. NDCG belum ditambahkan sebagai tampilan khusus pada dashboard.
 
 Dokumentasi portofolio utama berada di `../docs/PORTOFOLIO_ML_OGI_RESTO.md` (relatif terhadap folder `ml`), dengan salinan di `../backend/docs/project-guides/PORTOFOLIO_ML_OGI_RESTO.md`. Keduanya diperbarui pada bagian hasil evaluasi ini; struktur dan tautan lain tetap mengikuti masing-masing dokumen.
+
+cd E:\Antigravity\Catering\6\ml
+.\.venv\Scripts\Activate.ps1
+
+python -B train/run_pipeline.py train --source supabase --model item_cf
+
+python -B train/run_pipeline.py publish --artifact "train/artifacts/NAMA_FOLDER_RUN/artifact.json"
