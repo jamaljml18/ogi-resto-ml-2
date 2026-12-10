@@ -166,3 +166,11 @@ CLI membaca ML_ANALYSIS_DAYS/ML_TOP_K dan argumen CLI mengalahkan environment. G
 - Snapshot hasil tidak memasukkan transaksi setelah waktu training; training berikutnya mengambil data terbaru.
 
 Jadwal awal dapat mingguan, disesuaikan pertumbuhan transaksi. Tidak perlu menjalankan training setiap pesanan masuk.
+
+## 10. Membaca evaluasi urutan rekomendasi
+
+Run baru menyertakan `evaluation.models.<model>.ndcg_at_K` pada `report.json` dan `artifact.json`, bersama Recall, Precision, dan Coverage. NDCG menilai apakah menu yang dibeli pada periode test muncul di urutan teratas. `evaluation.top_k_comparison.item_cf_vs_implicit_als` menunjukkan jumlah pelanggan uji dengan himpunan dan urutan top-K identik. Angka sintetis merupakan sanity check; tidak membuktikan dampak klik atau penjualan.
+
+Artifacts lama tanpa NDCG tetap dapat dibaca dan dipublikasikan sesuai aturan yang sudah ada; file historis tidak ditulis ulang. Untuk mendapat metrik baru, buat run baru. Publikasi meneruskan JSON evaluasi ke kolom `metrics` yang sudah ada, sehingga penambahan ini tidak memerlukan migrasi database atau deployment backend. NDCG belum ditambahkan sebagai tampilan khusus pada dashboard.
+
+Dokumentasi portofolio utama berada di `../docs/PORTOFOLIO_ML_OGI_RESTO.md` (relatif terhadap folder `ml`), dengan salinan di `../backend/docs/project-guides/PORTOFOLIO_ML_OGI_RESTO.md`. Keduanya diperbarui pada bagian hasil evaluasi ini; struktur dan tautan lain tetap mengikuti masing-masing dokumen.

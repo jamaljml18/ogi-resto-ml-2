@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from datetime import date, timedelta
+from math import log2
 from typing import Any
 
 from .data import is_food_menu, parse_iso_date
@@ -51,6 +52,38 @@ def _ground_truth_by_customer(
     return dict(truth)
 
 
+def ndcg_at_k(pred_ids: list[str], actual_items: set[str], k: int) -> float:
+    """Binary NDCG; duplicates retain their position but earn credit only once."""
+    if k < 1:
+        raise ValueError("k must be positive")
+    if not actual_items:
+        return 0.0
+    seen: set[str] = set()
+    dcg = 0.0
+    for rank, mid in enumerate(pred_ids[:k], start=1):
+        if mid in actual_items and mid not in seen:
+            dcg += 1.0 / log2(rank + 1)
+        seen.add(mid)
+    ideal = sum(1.0 / log2(rank + 1) for rank in range(1, min(k, len(actual_items)) + 1))
+    return dcg / ideal
+
+
+def compare_top_k(model_a: Any, model_b: Any,
+                  truth_by_customer: dict[str, set[str]], k: int) -> dict[str, int]:
+    """Compare the same test customers without exposing customer IDs in reports."""
+    customers = identical_sets = identical_rankings = 0
+    for cid, actual_items in truth_by_customer.items():
+        if not actual_items:
+            continue
+        a = [r["menu_id"] for r in model_a.recommend(cid, top_k=k)[:k]]
+        b = [r["menu_id"] for r in model_b.recommend(cid, top_k=k)[:k]]
+        customers += 1
+        identical_sets += set(a) == set(b)
+        identical_rankings += a == b
+    return {"evaluated_customers": customers, "identical_sets": identical_sets,
+            "identical_rankings": identical_rankings}
+
+
 def _evaluate_recommender(
     model: Any,
     truth_by_customer: dict[str, set[str]],
@@ -63,10 +96,12 @@ def _evaluate_recommender(
             f"recall_at_{k}": 0.0,
             f"precision_at_{k}": 0.0,
             f"coverage_at_{k}": 0.0,
+            f"ndcg_at_{k}": 0.0,
         }
 
     recalls: list[float] = []
     precisions: list[float] = []
+    ndcgs: list[float] = []
     recommended_unique: set[str] = set()
 
     for cid, actual_items in truth_by_customer.items():
@@ -75,6 +110,7 @@ def _evaluate_recommender(
         recs = model.recommend(cid, top_k=k)
         pred_ids = [r["menu_id"] for r in recs[:k]]
         recommended_unique.update(pred_ids)
+        ndcgs.append(ndcg_at_k(pred_ids, actual_items, k))
         hits = len(set(pred_ids) & actual_items)
         recalls.append(hits / len(actual_items))
         precisions.append(hits / max(1, min(k, len(pred_ids))))
@@ -85,6 +121,7 @@ def _evaluate_recommender(
         f"recall_at_{k}": round(sum(recalls) / max(1, n), 4),
         f"precision_at_{k}": round(sum(precisions) / max(1, n), 4),
         f"coverage_at_{k}": round(len(recommended_unique) / max(1, catalog_size), 4),
+        f"ndcg_at_{k}": round(sum(ndcgs) / max(1, n), 4),
     }
 
 
@@ -95,6 +132,8 @@ def evaluate_temporal_models(
     k: int = 5,
 ) -> dict[str, Any]:
     """Membandingkan Popularity Baseline, Item-Based CF, dan Implicit ALS pada cutoff waktu identik."""
+    if k < 1:
+        raise ValueError("k must be positive")
     dates = sorted(
         d for d in (parse_iso_date(o.get("order_date")) for o in orders) if d is not None
     )
@@ -140,6 +179,9 @@ def evaluate_temporal_models(
                 **als_metrics,
                 "sufficient_data": als_sufficient,
             },
+        },
+        "top_k_comparison": {
+            "item_cf_vs_implicit_als": compare_top_k(item_cf, als, truth, k),
         },
         "availability_caveat": (
             "Evaluasi offline menggunakan status aktif menu saat ini karena histori jadwal "
